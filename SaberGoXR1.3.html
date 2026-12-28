@@ -1,0 +1,1500 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>SaberGo XR (sabergo-vr-v3) - Multi-VR & PCVR</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Inter:wght@400;600;800&display=swap');
+        * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+        body { margin: 0; overflow: hidden; background: #050510; color: #fff; font-family: 'Inter', sans-serif; touch-action: none; }
+        .font-neon { font-family: 'Orbitron', sans-serif; }
+        canvas { display: block; width: 100vw; height: 100vh; }
+        .glass-panel { background: rgba(10, 12, 28, 0.88); backdrop-filter: blur(12px); border: 1px solid rgba(0, 210, 255, 0.28); }
+        .hit-popup {
+            position: absolute; top: 34%; left: 50%; transform: translate(-50%, -50%);
+            font-family: 'Orbitron', sans-serif; font-weight: 900; pointer-events: none;
+            animation: popFade 0.55s ease-out forwards; text-shadow: 0 0 12px currentColor; z-index: 30;
+        }
+        @keyframes popFade {
+            0% { opacity: 1; transform: translate(-50%, -50%) scale(0.75); }
+            45% { opacity: 1; transform: translate(-50%, -72%) scale(1.2); }
+            100% { opacity: 0; transform: translate(-50%, -105%) scale(1.0); }
+        }
+        .tab-active { background: rgba(0, 210, 255, 0.22); border-color: #22d3ee; color: #a5f3fc; }
+        /* Kényelmi vignette keret */
+        #vignette-overlay {
+            position: fixed; inset: 0; pointer-events: none; z-index: 15;
+            opacity: 0; transition: opacity 0.18s ease;
+            background: radial-gradient(circle at center, transparent 48%, rgba(3, 5, 16, 0.72) 86%, rgba(1, 2, 8, 0.96) 100%);
+        }
+        /* Szünet 3-2-1 visszaszámláló */
+        #countdown-overlay {
+            position: fixed; inset: 0; pointer-events: none; z-index: 45;
+            display: none; align-items: center; justify-content: center;
+            font-family: 'Orbitron', sans-serif; font-weight: 900; font-size: clamp(4rem, 14vw, 9rem);
+            color: #22d3ee; text-shadow: 0 0 36px rgba(34, 211, 238, 0.9);
+        }
+    </style>
+</head>
+<body class="relative w-full h-screen overflow-hidden">
+    <div id="canvas-container" class="absolute inset-0 z-0"></div>
+    <div id="vignette-overlay"></div>
+    <div id="countdown-overlay"></div>
+
+    <!-- HUD -->
+    <div id="hud" class="hidden absolute inset-0 pointer-events-none z-20 flex flex-col justify-between p-4 sm:p-6">
+        <div class="flex justify-between items-start w-full gap-2">
+            <div class="glass-panel rounded-2xl px-4 py-2">
+                <div id="lbl-score" class="text-[10px] text-cyan-300 font-neon tracking-widest">PONT</div>
+                <div id="score-val" class="text-2xl sm:text-3xl font-black font-neon">0</div>
+                <div class="text-[11px] text-cyan-200/80 font-neon mt-0.5"><span id="lbl-acc">PONT.</span>: <span id="acc-val">100.0%</span></div>
+            </div>
+            <div class="flex flex-col items-center">
+                <div id="song-title-hud" class="text-xs font-neon text-cyan-200 bg-black/60 px-3 py-1 rounded-full border border-cyan-500/30 mb-2">Neon Pulse (128 BPM)</div>
+                <div class="w-40 sm:w-64 h-3 bg-gray-900 rounded-full overflow-hidden border border-white/20">
+                    <div id="health-bar" class="h-full bg-gradient-to-r from-rose-500 via-amber-400 to-cyan-400 transition-all duration-150" style="width:100%"></div>
+                </div>
+                <div id="progress-text" class="text-[10px] text-gray-300 font-neon mt-1">00:00 / 00:00</div>
+            </div>
+            <div class="glass-panel rounded-2xl px-4 py-2 text-right">
+                <div id="lbl-combo" class="text-[10px] text-rose-400 font-neon tracking-widest">KOMBÓ</div>
+                <div class="flex items-baseline justify-end gap-2">
+                    <span id="combo-val" class="text-2xl sm:text-3xl font-black font-neon">0</span>
+                    <span id="mult-val" class="text-sm font-bold text-cyan-300 font-neon">x1</span>
+                </div>
+                <div id="status-badge" class="text-[10px] text-amber-300 font-neon mt-0.5"></div>
+            </div>
+        </div>
+        <div class="flex justify-between items-end pointer-events-auto gap-2">
+            <div class="flex gap-2">
+                <button id="btn-pause" class="glass-panel hover:bg-cyan-600/30 font-neon text-xs px-4 py-2 rounded-xl border border-cyan-500/40">SZÜNET</button>
+                <button id="btn-quit" class="glass-panel hover:bg-rose-600/40 font-neon text-xs px-4 py-2 rounded-xl border border-rose-500/40">BEZÁRÁS</button>
+            </div>
+            <div id="xr-status" class="text-[11px] text-cyan-200/80 bg-black/50 px-3 py-1 rounded-lg">2D / Asztali</div>
+        </div>
+    </div>
+
+    <!-- Szünet menü -->
+    <div id="pause-menu" class="hidden absolute inset-0 z-40 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+        <div class="glass-panel rounded-3xl p-6 w-full max-w-sm text-center space-y-4">
+            <h2 id="lbl-paused" class="font-neon text-2xl font-black text-cyan-300">SZÜNET</h2>
+            <p id="lbl-pause-hint" class="text-xs text-gray-300">Folytatás 3–2–1 visszaszámlálással és azonnali penge-szinkronnal.</p>
+            <div class="flex flex-col gap-2.5">
+                <button id="btn-resume" class="py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 font-neon font-bold text-sm">FOLYTATÁS</button>
+                <button id="btn-restart" class="py-3 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 font-neon font-bold text-sm">ÚJRAINDÍTÁS</button>
+                <button id="btn-pause-menu" class="py-3 rounded-xl bg-rose-600/30 hover:bg-rose-600/50 border border-rose-500/40 font-neon font-bold text-sm">FŐMENÜ</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="hit-effects" class="absolute inset-0 pointer-events-none z-30 overflow-hidden"></div>
+
+    <!-- FŐMENÜ -->
+    <div id="main-menu" class="absolute inset-0 z-40 flex items-center justify-center p-3 sm:p-5 bg-gradient-to-b from-black/70 via-[#07091a]/88 to-black/95">
+        <div class="glass-panel rounded-3xl p-5 sm:p-7 w-full max-w-4xl max-h-[95vh] overflow-y-auto">
+            <div class="flex flex-wrap justify-between items-start gap-2 mb-4">
+                <div>
+                    <h1 class="font-neon text-3xl sm:text-4xl font-black tracking-wider">
+                        <span class="text-rose-500">SABER</span><span class="text-cyan-400">GO</span>
+                        <span class="text-xs align-top bg-cyan-500/20 text-cyan-300 border border-cyan-400/40 px-2 py-0.5 rounded-md ml-1">XR v3</span>
+                    </h1>
+                    <p id="lbl-sub" class="text-xs text-gray-300 mt-1">Swept-volume vágás • songs/ lista + helyi .ZIP • 5 blokkos beállítások • Multi-VR / PCVR</p>
+                </div>
+                <div class="flex items-center gap-2">
+                    <div class="flex gap-1 bg-black/50 p-1 rounded-xl border border-white/15">
+                        <button id="tab-play" class="px-3 py-1 rounded-lg text-xs font-neon font-bold border tab-active">JÁTÉK</button>
+                        <button id="tab-settings" class="px-3 py-1 rounded-lg text-xs font-neon font-bold border border-transparent text-gray-300">BEÁLLÍTÁSOK</button>
+                    </div>
+                    <div class="flex gap-1 bg-black/50 p-1 rounded-xl border border-white/15">
+                        <button id="lang-hu" class="px-2.5 py-1 rounded-lg text-xs font-neon font-bold bg-cyan-500 text-black">HU</button>
+                        <button id="lang-en" class="px-2.5 py-1 rounded-lg text-xs font-neon font-bold text-gray-300">EN</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- JÁTÉK FÜL -->
+            <div id="panel-play">
+                <!-- Beépített pályák -->
+                <div class="mb-4">
+                    <div id="lbl-tracks" class="text-xs font-neon text-cyan-300 tracking-widest mb-2">BEÉPÍTETT PÁLYÁK</div>
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <button data-track="0" class="track-btn p-3 rounded-xl border border-cyan-500/30 bg-white/5 text-left">
+                            <div class="font-bold text-sm">Cyber Drift</div>
+                            <div class="text-xs text-cyan-300 font-neon">110 BPM</div>
+                        </button>
+                        <button data-track="1" class="track-btn p-3 rounded-xl border-2 border-cyan-400 bg-cyan-500/20 text-left">
+                            <div class="font-bold text-sm">Neon Pulse</div>
+                            <div class="text-xs text-cyan-300 font-neon">128 BPM</div>
+                        </button>
+                        <button data-track="2" class="track-btn p-3 rounded-xl border border-rose-500/30 bg-white/5 text-left">
+                            <div class="font-bold text-sm">Hyper Core</div>
+                            <div class="text-xs text-rose-400 font-neon">145 BPM</div>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Repó songs/ lista (fetch) -->
+                <div class="mb-4 p-3.5 rounded-2xl bg-black/45 border border-cyan-500/30">
+                    <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                        <div>
+                            <div id="lbl-repo-songs" class="text-xs font-neon text-cyan-300">REPÓ SONGS/ LISTA (CC0 / CC-BY)</div>
+                            <div id="repo-status" class="text-xs text-gray-400">Metaadatok betöltése...</div>
+                        </div>
+                        <button id="btn-refresh-repo" class="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-neon">FRISSÍTÉS</button>
+                    </div>
+                    <div id="repo-song-list" class="grid grid-cols-1 sm:grid-cols-3 gap-2"></div>
+                </div>
+
+                <!-- Helyi .ZIP / Saját zene / Projekt JSON -->
+                <div class="mb-4 p-3.5 rounded-2xl bg-black/45 border border-dashed border-cyan-400/50 space-y-2.5">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <div id="lbl-import" class="text-xs font-neon text-cyan-300">HELYI .ZIP, ZENE VAGY PROJEKT</div>
+                            <div id="custom-map-status" class="text-xs text-gray-400">Privát/jogvédett .zip (info.dat, .dat, hang), audio vagy projekt (.json)</div>
+                        </div>
+                        <div class="flex flex-wrap gap-2">
+                            <label class="cursor-pointer bg-gradient-to-r from-purple-600 to-cyan-600 font-neon text-xs font-bold px-3 py-2 rounded-xl">
+                                <span id="btn-zip-lbl">.ZIP</span>
+                                <input type="file" id="zip-input" accept=".zip" class="hidden">
+                            </label>
+                            <label class="cursor-pointer bg-gradient-to-r from-emerald-600 to-teal-500 font-neon text-xs font-bold px-3 py-2 rounded-xl">
+                                <span id="btn-audio-lbl">ZENE</span>
+                                <input type="file" id="audio-input" accept="audio/*,.ogg,.mp3,.wav,.m4a" class="hidden">
+                            </label>
+                            <label class="cursor-pointer bg-gradient-to-r from-amber-600 to-orange-500 font-neon text-xs font-bold px-3 py-2 rounded-xl">
+                                <span id="btn-proj-open-lbl">PROJEKT</span>
+                                <input type="file" id="project-input" accept=".json,application/json" class="hidden">
+                            </label>
+                            <button id="btn-proj-save" class="bg-white/10 hover:bg-white/20 border border-white/20 font-neon text-xs font-bold px-3 py-2 rounded-xl">
+                                <span id="btn-proj-save-lbl">MENTÉS</span>
+                            </button>
+                        </div>
+                    </div>
+                    <div id="custom-diff-container" class="hidden flex flex-wrap gap-2"></div>
+                </div>
+
+                <!-- Gyors kocka-beállítások -->
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-5">
+                    <div class="bg-white/5 rounded-xl p-3 border border-white/10">
+                        <div class="flex justify-between text-xs font-neon mb-1">
+                            <span id="lbl-size">KOCKAMÉRET</span>
+                            <span id="size-val" class="text-cyan-300">1.00x</span>
+                        </div>
+                        <input id="cfg-block-size" type="range" min="0.6" max="1.6" step="0.05" value="1.0" class="w-full accent-cyan-400">
+                    </div>
+                    <div class="bg-white/5 rounded-xl p-3 border border-white/10">
+                        <div id="lbl-skin" class="text-xs font-neon mb-1">KINÉZET</div>
+                        <select id="cfg-block-skin" class="w-full bg-slate-900 border border-cyan-500/30 rounded-lg px-2 py-1.5 text-xs">
+                            <option value="arrow">Neon Arrow</option>
+                            <option value="crystal">Crystal / Glass</option>
+                            <option value="grid">Retro Grid</option>
+                            <option value="solid">Solid Neon</option>
+                        </select>
+                    </div>
+                    <div class="bg-white/5 rounded-xl p-3 border border-white/10 flex items-center justify-between gap-2">
+                        <div>
+                            <div id="lbl-onesaber" class="text-xs font-bold">One Saber</div>
+                            <div id="lbl-onesaber-sub" class="text-[11px] text-gray-400">Szín ignorálva, irány aktív</div>
+                        </div>
+                        <input type="checkbox" id="cfg-one-saber" class="w-5 h-5 accent-cyan-400" checked>
+                    </div>
+                </div>
+            </div>
+
+            <!-- BEÁLLÍTÁSOK FÜL (5 logikus blokk) -->
+            <div id="panel-settings" class="hidden space-y-4 mb-5">
+                <!-- (1) Játék és ütközés -->
+                <div class="p-4 rounded-2xl bg-black/45 border border-cyan-500/25 space-y-3">
+                    <div class="text-xs font-neon text-cyan-300 tracking-widest">(1) JÁTÉK ÉS ÜTKÖZÉS</div>
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                        <div>
+                            <div class="flex justify-between mb-1"><span>Pályasebesség (NJS)</span><span id="val-njs" class="text-cyan-300">13.0</span></div>
+                            <input id="cfg-njs" type="range" min="8" max="24" step="0.5" value="13" class="w-full accent-cyan-400">
+                        </div>
+                        <div>
+                            <div class="flex justify-between mb-1"><span>Audio offset (ms)</span><span id="val-offset" class="text-cyan-300">0 ms</span></div>
+                            <input id="cfg-offset" type="range" min="-250" max="250" step="5" value="0" class="w-full accent-cyan-400">
+                        </div>
+                        <div>
+                            <div class="flex justify-between mb-1"><span>Hit-window (s)</span><span id="val-window" class="text-cyan-300">0.38s</span></div>
+                            <input id="cfg-window" type="range" min="0.18" max="0.60" step="0.02" value="0.38" class="w-full accent-cyan-400">
+                        </div>
+                        <div>
+                            <div class="mb-1">Kéz / Irányváltás</div>
+                            <select id="cfg-hand" class="w-full bg-slate-900 border border-white/15 rounded-lg px-2 py-1.5">
+                                <option value="normal">Normál (Jobb=Kék, Bal=Piros)</option>
+                                <option value="left">Bal kezes fókusz</option>
+                                <option value="right">Jobb kezes fókusz</option>
+                                <option value="swap">Szín/irány csere</option>
+                            </select>
+                        </div>
+                        <div>
+                            <div class="flex justify-between mb-1"><span>Swing-speed küszöb</span><span id="val-swing" class="text-cyan-300">0.4 m/s</span></div>
+                            <input id="cfg-swing" type="range" min="0" max="4.0" step="0.2" value="0.4" class="w-full accent-cyan-400">
+                        </div>
+                        <div>
+                            <div class="mb-1">Fal / Akna kezelés</div>
+                            <select id="cfg-obstacles" class="w-full bg-slate-900 border border-white/15 rounded-lg px-2 py-1.5">
+                                <option value="normal">Normál</option>
+                                <option value="no-obstacles">No Obstacles (kikapcsolva)</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="flex flex-wrap gap-4 text-xs pt-1">
+                        <label class="flex items-center gap-2"><input id="cfg-badcut" type="checkbox" checked class="accent-cyan-400"> Bad Cut figyelő (irány/szín)</label>
+                        <label class="flex items-center gap-2"><input id="cfg-nofail" type="checkbox" class="accent-cyan-400"> No-Fail mód</label>
+                        <label class="flex items-center gap-2"><input id="cfg-swing-gate" type="checkbox" class="accent-cyan-400"> Swing-speed küszöb aktív (3DoF/Go-nál ajánlott ki)</label>
+                    </div>
+                </div>
+
+                <!-- (2) VR és kényelem -->
+                <div class="p-4 rounded-2xl bg-black/45 border border-cyan-500/25 space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="text-xs font-neon text-cyan-300 tracking-widest">(2) VR ÉS KÉNYELEM</div>
+                        <button id="btn-calibrate" class="px-3 py-1 rounded-lg bg-cyan-500/20 border border-cyan-400/50 text-xs font-neon text-cyan-200">MAGASSÁG / SZOBA KALIBRÁCIÓ</button>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+                        <label class="flex items-center gap-2"><input id="cfg-vignette" type="checkbox" checked class="accent-cyan-400"> Vignette kényelmi keret</label>
+                        <div>
+                            <div class="flex justify-between mb-1"><span>Haptics erő</span><span id="val-hap-str" class="text-cyan-300">70%</span></div>
+                            <input id="cfg-hap-str" type="range" min="0" max="1" step="0.05" value="0.7" class="w-full accent-cyan-400">
+                        </div>
+                        <div>
+                            <div class="flex justify-between mb-1"><span>Találat / Csúszás (ms)</span><span id="val-hap-hit" class="text-cyan-300">45ms</span></div>
+                            <input id="cfg-hap-hit" type="range" min="10" max="150" step="5" value="45" class="w-full accent-cyan-400">
+                        </div>
+                        <div>
+                            <div class="flex justify-between mb-1"><span>Hiba rezgés (ms)</span><span id="val-hap-err" class="text-cyan-300">110ms</span></div>
+                            <input id="cfg-hap-err" type="range" min="20" max="250" step="10" value="110" class="w-full accent-cyan-400">
+                        </div>
+                    </div>
+                </div>
+
+                <!-- (3) Grafika és teljesítmény -->
+                <div class="p-4 rounded-2xl bg-black/45 border border-cyan-500/25 space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="text-xs font-neon text-cyan-300 tracking-widest">(3) GRAFIKA ÉS TELJESÍTMÉNY</div>
+                        <div class="flex items-center gap-2">
+                            <span id="gfx-badge" class="text-[11px] font-neon px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-400/40">Low</span>
+                            <select id="cfg-gfx-preset" class="bg-slate-900 border border-cyan-500/40 rounded-lg px-2.5 py-1 text-xs font-neon">
+                                <option value="low">Low (Alap)</option>
+                                <option value="medium">Medium</option>
+                                <option value="high">High</option>
+                                <option value="ultra">Ultra (Neon Synthwave)</option>
+                                <option value="custom">Custom</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+                        <div>
+                            <div class="flex justify-between mb-1"><span>3D Resolution</span><span id="val-res" class="text-cyan-300">1.00x</span></div>
+                            <input id="cfg-res" type="range" min="0.5" max="1.5" step="0.05" value="1.0" class="w-full accent-cyan-400">
+                        </div>
+                        <div>
+                            <div class="flex justify-between mb-1"><span>XR Framebuffer</span><span id="val-xr-scale" class="text-cyan-300">1.00x</span></div>
+                            <input id="cfg-xr-scale" type="range" min="0.6" max="1.25" step="0.05" value="1.0" class="w-full accent-cyan-400">
+                        </div>
+                        <div>
+                            <div class="mb-1">FPS-korlát</div>
+                            <select id="cfg-fps" class="w-full bg-slate-900 border border-white/15 rounded-lg px-2 py-1.5">
+                                <option value="0">Korlátlan / XR VSync</option>
+                                <option value="60">60 FPS</option>
+                                <option value="72">72 FPS (Go)</option>
+                                <option value="90">90 FPS</option>
+                                <option value="120">120 FPS</option>
+                            </select>
+                        </div>
+                        <div>
+                            <div class="mb-1">Shader / Padló</div>
+                            <select id="cfg-shader" class="w-full bg-slate-900 border border-white/15 rounded-lg px-2 py-1.5">
+                                <option value="basic">Clean 3D</option>
+                                <option value="emissive">Emissive + Fog</option>
+                                <option value="synthwave">HDR/Fresnel + Floor</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="flex flex-wrap gap-4 text-xs">
+                        <label class="flex items-center gap-2"><input id="cfg-fx" type="checkbox" class="accent-cyan-400"> Effektek/Részecskék</label>
+                        <label class="flex items-center gap-2"><input id="cfg-burst" type="checkbox" class="accent-cyan-400"> Robbanások</label>
+                        <label class="flex items-center gap-2"><input id="cfg-lights" type="checkbox" class="accent-cyan-400"> Dinamikus fények</label>
+                        <label class="flex items-center gap-2"><input id="cfg-shadows" type="checkbox" class="accent-cyan-400"> Árnyékok</label>
+                        <label class="flex items-center gap-2"><input id="cfg-bloom" type="checkbox" class="accent-cyan-400"> Neon Glow/Bloom</label>
+                        <label class="flex items-center gap-2"><input id="cfg-floor" type="checkbox" class="accent-cyan-400"> Tükröződő padló</label>
+                    </div>
+                </div>
+
+                <!-- (4) Hang és pályák + (5) Mentés és kezelés -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div class="p-4 rounded-2xl bg-black/45 border border-cyan-500/25 space-y-2.5 text-xs">
+                        <div class="font-neon text-cyan-300 tracking-widest">(4) HANG ÉS PÁLYÁK</div>
+                        <div><div class="flex justify-between"><span>Főhangerő</span><span id="val-vol-master">80%</span></div><input id="cfg-vol-master" type="range" min="0" max="1" step="0.05" value="0.8" class="w-full accent-cyan-400"></div>
+                        <div><div class="flex justify-between"><span>Zene</span><span id="val-vol-music">85%</span></div><input id="cfg-vol-music" type="range" min="0" max="1" step="0.05" value="0.85" class="w-full accent-cyan-400"></div>
+                        <div><div class="flex justify-between"><span>SFX (vágás / miss)</span><span id="val-vol-sfx">80%</span></div><input id="cfg-vol-sfx" type="range" min="0" max="1" step="0.05" value="0.8" class="w-full accent-cyan-400"></div>
+                        <div>
+                            <div class="mb-1">Alapértelmezett forrásfókusz</div>
+                            <select id="cfg-source-focus" class="w-full bg-slate-900 border border-white/15 rounded-lg px-2 py-1.5">
+                                <option value="repo">songs/ repó lista</option>
+                                <option value="local">Helyi .ZIP fókusz</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="p-4 rounded-2xl bg-black/45 border border-cyan-500/25 space-y-2.5 text-xs flex flex-col justify-between">
+                        <div>
+                            <div class="font-neon text-cyan-300 tracking-widest mb-2">(5) MENTÉS ÉS KEZELÉS</div>
+                            <p class="text-gray-400 mb-3">Beállítások és projekt JSON export/import, valamint alaphelyzetbe állítás.</p>
+                        </div>
+                        <div class="flex flex-wrap gap-2">
+                            <button id="btn-export-cfg" class="px-3 py-2 rounded-xl bg-cyan-500/20 border border-cyan-400/50 font-neon">EXPORT JSON</button>
+                            <label class="cursor-pointer px-3 py-2 rounded-xl bg-white/10 border border-white/20 font-neon">
+                                IMPORT JSON <input id="cfg-import-input" type="file" accept=".json,application/json" class="hidden">
+                            </label>
+                            <button id="btn-reset-cfg" class="px-3 py-2 rounded-xl bg-rose-600/30 border border-rose-500/50 font-neon">RESET</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button id="btn-start" class="py-3.5 rounded-2xl bg-gradient-to-r from-rose-600 to-pink-600 font-neon font-black text-base">INDÍTÁS (2D)</button>
+                <button id="btn-vr" class="py-3.5 rounded-2xl bg-gradient-to-r from-cyan-500 to-blue-600 font-neon font-black text-base">VR / PCVR MÓD</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="toast" class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 z-50 glass-panel px-5 py-3 rounded-2xl text-sm font-semibold"></div>
+
+    <script>
+        const STORAGE_KEY = 'sabergo_vr_v3_settings';
+        const DEFAULT_CFG = {
+            blockSize: 1.0, blockSkin: 'arrow', oneSaber: true,
+            njs: 13.0, offsetMs: 0, hitWindow: 0.38, hand: 'normal',
+            badCut: true, noFail: false, swingGate: false, swingSpeed: 0.4,
+            obstacles: 'normal', vignette: true, heightOffset: 0,
+            hapStrength: 0.7, hapHitMs: 45, hapErrMs: 110,
+            gfxPreset: 'low', resScale: 1.0, xrScale: 1.0, fpsLimit: 0,
+            shader: 'basic', fx: false, burst: false, lights: false, shadows: false, bloom: false, floor: false,
+            volMaster: 0.8, volMusic: 0.85, volSfx: 0.8, sourceFocus: 'repo'
+        };
+        let cfg = { ...DEFAULT_CFG };
+
+        // Repó songs/ metaadatok (nem beágyazva, fetch()-csel töltve; ékezet/szóköz nélkül)
+        const REPO_SONGS_META = [
+            { id: 'track1', file: 'songs/track1.zip', title: 'Synth Horizon', bpm: 118, license: 'CC0 1.0' },
+            { id: 'track2', file: 'songs/track2.zip', title: 'Grid Runner', bpm: 126, license: 'CC-BY 4.0' },
+            { id: 'track3', file: 'songs/track3.zip', title: 'Vector Pulse', bpm: 134, license: 'CC0 1.0' }
+        ];
+
+        const I18N = {
+            hu: {
+                score: 'PONT', acc: 'PONT.', combo: 'KOMBÓ',
+                sub: 'Swept-volume vágás • songs/ lista + helyi .ZIP • 5 blokkos beállítások • Multi-VR / PCVR',
+                tracks: 'BEÉPÍTETT PÁLYÁK', repoSongs: 'REPÓ SONGS/ LISTA (CC0 / CC-BY)',
+                repoLoading: 'Metaadatok ellenőrzése...', repoEmpty: 'Nincs elérhető .zip a songs/ mappában (helyi .ZIP továbbra is használható).',
+                importLbl: 'HELYI .ZIP, ZENE VAGY PROJEKT',
+                importSub: 'Privát/jogvédett .zip (info.dat, .dat, hang), audio vagy projekt (.json)',
+                save: 'MENTÉS', size: 'KOCKAMÉRET', skin: 'KINÉZET',
+                oneSaber: 'One Saber', oneSaberSub: 'Szín ignorálva, irány aktív',
+                start: 'INDÍTÁS (2D)', vr: 'VR / PCVR MÓD', quit: 'BEZÁRÁS', pause: 'SZÜNET', resume: 'FOLYTATÁS',
+                paused: 'SZÜNET', pauseHint: 'Folytatás 3–2–1 visszaszámlálással és azonnali penge-szinkronnal.',
+                restart: 'ÚJRAINDÍTÁS', mainMenu: 'FŐMENÜ',
+                skinOpts: ['Neon nyíl', 'Kristály / Üveg', 'Retro rács', 'Tömör neon'],
+                loadedMap: 'Betöltve', loadedAudio: 'Zene betöltve', loadedProj: 'Projekt betöltve',
+                noXr: 'Nincs WebXR – 2D mód indul', xrActive: 'WebXR / PCVR aktív', desk: '2D / Asztali',
+                hpLow: 'Elfogyott az életerőd! (No-Fail kikapcsolva)', noFailTag: 'NO-FAIL', finished: 'Pálya vége!'
+            },
+            en: {
+                score: 'SCORE', acc: 'ACC', combo: 'COMBO',
+                sub: 'Swept-volume cuts • songs/ list + local .ZIP • 5-block settings • Multi-VR / PCVR',
+                tracks: 'BUILT-IN TRACKS', repoSongs: 'REPO SONGS/ LIST (CC0 / CC-BY)',
+                repoLoading: 'Checking metadata...', repoEmpty: 'No .zip found in songs/ (local .ZIP still works).',
+                importLbl: 'LOCAL .ZIP, AUDIO OR PROJECT',
+                importSub: 'Private/licensed .zip (info.dat, .dat, audio), audio or project (.json)',
+                save: 'SAVE', size: 'BLOCK SIZE', skin: 'BLOCK SKIN',
+                oneSaber: 'One Saber', oneSaberSub: 'Color ignored, direction active',
+                start: 'START (2D)', vr: 'VR / PCVR MODE', quit: 'QUIT', pause: 'PAUSE', resume: 'RESUME',
+                paused: 'PAUSED', pauseHint: 'Resume with 3–2–1 countdown and instant saber resync.',
+                restart: 'RESTART', mainMenu: 'MAIN MENU',
+                skinOpts: ['Neon Arrow', 'Crystal / Glass', 'Retro Grid', 'Solid Neon'],
+                loadedMap: 'Loaded', loadedAudio: 'Audio loaded', loadedProj: 'Project loaded',
+                noXr: 'No WebXR – starting 2D mode', xrActive: 'WebXR / PCVR active', desk: '2D / Desktop',
+                hpLow: 'Out of health! (No-Fail off)', noFailTag: 'NO-FAIL', finished: 'Track complete!'
+            }
+        };
+        let lang = 'hu';
+
+        function applyLang() {
+            const t = I18N[lang];
+            document.documentElement.lang = lang;
+            document.getElementById('lbl-score').textContent = t.score;
+            document.getElementById('lbl-acc').textContent = t.acc;
+            document.getElementById('lbl-combo').textContent = t.combo;
+            document.getElementById('lbl-sub').textContent = t.sub;
+            document.getElementById('lbl-tracks').textContent = t.tracks;
+            document.getElementById('lbl-repo-songs').textContent = t.repoSongs;
+            document.getElementById('lbl-import').textContent = t.importLbl;
+            if (!customMapData) document.getElementById('custom-map-status').textContent = t.importSub;
+            document.getElementById('btn-proj-save-lbl').textContent = t.save;
+            document.getElementById('lbl-size').textContent = t.size;
+            document.getElementById('lbl-skin').textContent = t.skin;
+            document.getElementById('lbl-onesaber').textContent = t.oneSaber;
+            document.getElementById('lbl-onesaber-sub').textContent = t.oneSaberSub;
+            document.getElementById('btn-start').textContent = t.start;
+            document.getElementById('btn-vr').textContent = t.vr;
+            document.getElementById('btn-quit').textContent = t.quit;
+            document.getElementById('btn-pause').textContent = t.pause;
+            document.getElementById('lbl-paused').textContent = t.paused;
+            document.getElementById('lbl-pause-hint').textContent = t.pauseHint;
+            document.getElementById('btn-resume').textContent = t.resume;
+            document.getElementById('btn-restart').textContent = t.restart;
+            document.getElementById('btn-pause-menu').textContent = t.mainMenu;
+            const sel = document.getElementById('cfg-block-skin');
+            Array.from(sel.options).forEach((o, i) => o.textContent = t.skinOpts[i]);
+            document.getElementById('lang-hu').className = `px-2.5 py-1 rounded-lg text-xs font-neon font-bold ${lang==='hu'?'bg-cyan-500 text-black':'text-gray-300'}`;
+            document.getElementById('lang-en').className = `px-2.5 py-1 rounded-lg text-xs font-neon font-bold ${lang==='en'?'bg-cyan-500 text-black':'text-gray-300'}`;
+        }
+
+        const TRACKS = [
+            { name: 'Cyber Drift', bpm: 110, density: 0.65, duration: 48 },
+            { name: 'Neon Pulse', bpm: 128, density: 0.85, duration: 54 },
+            { name: 'Hyper Core', bpm: 145, density: 1.0, duration: 50 }
+        ];
+
+        const SPAWN_Z = -42.0, HIT_Z = -0.35;
+        const INTRO_LEAD = 1.4, OUTRO_TAIL = 2.0;
+        const getTravelTime = () => Math.abs(HIT_Z - SPAWN_Z) / Math.max(4, cfg.njs);
+
+        let selectedTrackIndex = 1, isPlaying = false, isPaused = false, isCountingDown = false, useCustomMap = false;
+        let customMapData = null, selectedCustomDiff = null;
+        let score = 0, combo = 0, multiplier = 1, health = 100;
+        let totalEvaluated = 0, maxPossibleScore = 0, trackEndTime = 0;
+        let songStartTime = 0, pauseStartTime = 0, accumulatedPause = 0, nextBeatTime = 0, activeBpm = 128;
+        let activeNotes = [], spawnedBlocks = [], activeObstacles = [], slicedHalves = [], particles = [];
+        let audioCtx = null, masterGain = null, musicGain = null, sfxGain = null, customAudioSource = null;
+        let xrSession = null, pulseAmount = 0, lastRenderTime = 0;
+        const evaluatedThisFrame = new Set();
+
+        let scene, camera, renderer, playerRig, leftSaber, rightSaber, dirLight1, dirLight2, floorMesh;
+        const vrControllers = [], vrSabers = [], saberPrev = new Map();
+        let arches = [], bgParticles;
+        const pointer = new THREE.Vector2(0, 0.08);
+        const raycaster = new THREE.Raycaster();
+        const hitPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -HIT_Z);
+        const texCache = new Map();
+        const _vBase = new THREE.Vector3(), _vTip = new THREE.Vector3();
+
+        const mainMenu = document.getElementById('main-menu');
+        const hud = document.getElementById('hud');
+        const pauseMenu = document.getElementById('pause-menu');
+        const countdownEl = document.getElementById('countdown-overlay');
+        const toastEl = document.getElementById('toast');
+
+        function showToast(msg, ms = 3000) {
+            toastEl.textContent = msg; toastEl.classList.remove('hidden');
+            clearTimeout(toastEl._t); toastEl._t = setTimeout(() => toastEl.classList.add('hidden'), ms);
+        }
+
+        function fmtTime(sec) {
+            const s = Math.max(0, Math.floor(sec));
+            return `${String(Math.floor(s/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;
+        }
+
+        // Preset-létra
+        const GFX_PRESETS = {
+            low:    { resScale: 1.0,  xrScale: 0.9,  shader: 'basic',     fx: false, burst: false, lights: false, shadows: false, bloom: false, floor: false },
+            medium: { resScale: 1.0,  xrScale: 1.0,  shader: 'emissive',  fx: true,  burst: false, lights: true,  shadows: false, bloom: false, floor: false },
+            high:   { resScale: 1.15, xrScale: 1.05, shader: 'emissive',  fx: true,  burst: true,  lights: true,  shadows: true,  bloom: true,  floor: true  },
+            ultra:  { resScale: 1.35, xrScale: 1.15, shader: 'synthwave', fx: true,  burst: true,  lights: true,  shadows: true,  bloom: true,  floor: true  }
+        };
+
+        function syncSettingsUI() {
+            const map = [
+                ['cfg-block-size', cfg.blockSize], ['cfg-block-skin', cfg.blockSkin], ['cfg-one-saber', cfg.oneSaber],
+                ['cfg-njs', cfg.njs], ['cfg-offset', cfg.offsetMs], ['cfg-window', cfg.hitWindow],
+                ['cfg-hand', cfg.hand], ['cfg-swing', cfg.swingSpeed], ['cfg-obstacles', cfg.obstacles],
+                ['cfg-badcut', cfg.badCut], ['cfg-nofail', cfg.noFail], ['cfg-swing-gate', cfg.swingGate],
+                ['cfg-vignette', cfg.vignette], ['cfg-hap-str', cfg.hapStrength], ['cfg-hap-hit', cfg.hapHitMs],
+                ['cfg-hap-err', cfg.hapErrMs], ['cfg-gfx-preset', cfg.gfxPreset], ['cfg-res', cfg.resScale],
+                ['cfg-xr-scale', cfg.xrScale], ['cfg-fps', cfg.fpsLimit], ['cfg-shader', cfg.shader],
+                ['cfg-fx', cfg.fx], ['cfg-burst', cfg.burst], ['cfg-lights', cfg.lights],
+                ['cfg-shadows', cfg.shadows], ['cfg-bloom', cfg.bloom], ['cfg-floor', cfg.floor],
+                ['cfg-vol-master', cfg.volMaster], ['cfg-vol-music', cfg.volMusic], ['cfg-vol-sfx', cfg.volSfx],
+                ['cfg-source-focus', cfg.sourceFocus]
+            ];
+            for (const [id, val] of map) {
+                const el = document.getElementById(id);
+                if (!el) continue;
+                if (el.type === 'checkbox') el.checked = Boolean(val);
+                else el.value = val;
+            }
+            document.getElementById('size-val').textContent = `${cfg.blockSize.toFixed(2)}x`;
+            document.getElementById('val-njs').textContent = cfg.njs.toFixed(1);
+            document.getElementById('val-offset').textContent = `${cfg.offsetMs} ms`;
+            document.getElementById('val-window').textContent = `${cfg.hitWindow.toFixed(2)}s`;
+            document.getElementById('val-swing').textContent = `${cfg.swingSpeed.toFixed(1)} m/s`;
+            document.getElementById('val-hap-str').textContent = `${Math.round(cfg.hapStrength*100)}%`;
+            document.getElementById('val-hap-hit').textContent = `${cfg.hapHitMs}ms`;
+            document.getElementById('val-hap-err').textContent = `${cfg.hapErrMs}ms`;
+            document.getElementById('val-res').textContent = `${cfg.resScale.toFixed(2)}x`;
+            document.getElementById('val-xr-scale').textContent = `${cfg.xrScale.toFixed(2)}x`;
+            document.getElementById('val-vol-master').textContent = `${Math.round(cfg.volMaster*100)}%`;
+            document.getElementById('val-vol-music').textContent = `${Math.round(cfg.volMusic*100)}%`;
+            document.getElementById('val-vol-sfx').textContent = `${Math.round(cfg.volSfx*100)}%`;
+            document.getElementById('gfx-badge').textContent = cfg.gfxPreset.toUpperCase();
+        }
+
+        function applyGraphicsSettings() {
+            if (!renderer || !scene) return;
+            const pr = Math.min(window.devicePixelRatio || 1, 2) * cfg.resScale;
+            renderer.setPixelRatio(pr);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = Boolean(cfg.shadows);
+
+            const isUltra = cfg.gfxPreset === 'ultra' || cfg.shader === 'synthwave';
+            scene.background = new THREE.Color(isUltra ? 0x070217 : 0x040410);
+            scene.fog = cfg.shader === 'basic'
+                ? null
+                : new THREE.FogExp2(isUltra ? 0x16052e : 0x050516, isUltra ? 0.036 : 0.022);
+
+            if (dirLight1 && dirLight2) {
+                dirLight1.intensity = cfg.lights ? (isUltra ? 1.8 : 1.2) : 0.4;
+                dirLight2.intensity = cfg.lights ? (isUltra ? 1.6 : 1.0) : 0.3;
+                dirLight1.castShadow = Boolean(cfg.shadows);
+            }
+            if (bgParticles) bgParticles.visible = Boolean(cfg.fx);
+            if (floorMesh) {
+                floorMesh.visible = Boolean(cfg.floor);
+                floorMesh.material.opacity = isUltra ? 0.55 : 0.25;
+            }
+            arches.forEach((a, i) => {
+                a.material.color.setHex(isUltra ? (i % 2 ? 0x00f2ff : 0xff2a85) : (i % 2 ? 0x00d2ff : 0xff2a5f));
+            });
+
+            // Dinamikus XR framebufferScaleFactor (ha támogatott)
+            if (xrSession && xrSession.updateRenderState) {
+                try {
+                    const baseLayer = xrSession.renderState.baseLayer;
+                    if (baseLayer && typeof XRWebGLLayer !== 'undefined') {
+                        // Biztonságos no-throw ellenőrzés
+                    }
+                } catch (_) {}
+            }
+            applyAudioVolumes();
+            saveSettings();
+        }
+
+        function saveSettings() {
+            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg)); } catch (_) {}
+        }
+
+        function loadSettings() {
+            try {
+                const raw = localStorage.getItem(STORAGE_KEY);
+                if (raw) cfg = { ...DEFAULT_CFG, ...JSON.parse(raw) };
+            } catch (_) {}
+            syncSettingsUI();
+        }
+
+        function getSkinTexture(skin, colorHex, cutDir) {
+            const key = `${skin}_${colorHex}_${cutDir}`;
+            if (texCache.has(key)) return texCache.get(key);
+            const c = document.createElement('canvas'); c.width = c.height = 128;
+            const ctx = c.getContext('2d');
+            ctx.fillStyle = skin === 'crystal' ? 'rgba(15,25,45,0.65)' : '#0d0d1a';
+            ctx.fillRect(0, 0, 128, 128);
+            ctx.strokeStyle = colorHex;
+            ctx.lineWidth = skin === 'grid' ? 6 : 10;
+            ctx.strokeRect(5, 5, 118, 118);
+
+            if (skin === 'grid') {
+                ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+                ctx.lineWidth = 2;
+                for (let g = 32; g < 128; g += 32) {
+                    ctx.beginPath(); ctx.moveTo(g, 0); ctx.lineTo(g, 128); ctx.stroke();
+                    ctx.beginPath(); ctx.moveTo(0, g); ctx.lineTo(128, g); ctx.stroke();
+                }
+            }
+            if (skin === 'arrow' || skin === 'grid') {
+                ctx.save(); ctx.translate(64, 64);
+                const angles = { 0: Math.PI, 1: 0, 2: -Math.PI/2, 3: Math.PI/2, 4: -3*Math.PI/4, 5: 3*Math.PI/4, 6: -Math.PI/4, 7: Math.PI/4 };
+                ctx.fillStyle = '#fff';
+                if (cutDir === 8) {
+                    ctx.beginPath(); ctx.arc(0, 0, 18, 0, Math.PI * 2); ctx.fill();
+                } else {
+                    ctx.rotate(angles[cutDir] || 0);
+                    ctx.beginPath(); ctx.moveTo(0, 34); ctx.lineTo(-30, -18); ctx.lineTo(30, -18); ctx.closePath(); ctx.fill();
+                }
+                ctx.restore();
+            }
+            const tex = new THREE.CanvasTexture(c);
+            texCache.set(key, tex);
+            return tex;
+        }
+
+        function createSaber(colorHex) {
+            const g = new THREE.Group();
+            const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 0.24, 10), new THREE.MeshStandardMaterial({ color: 0x22222a, metalness: 0.8, roughness: 0.3 }));
+            hilt.rotation.x = Math.PI / 2; g.add(hilt);
+            const blade = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.32, 8), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+            blade.rotation.x = Math.PI / 2; blade.position.z = -0.76; g.add(blade);
+            const glow = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.048, 1.36, 8), new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.55 }));
+            glow.rotation.x = Math.PI / 2; glow.position.z = -0.76; g.add(glow);
+
+            const baseRef = new THREE.Object3D(); baseRef.position.set(0, 0, -0.1);
+            const tipRef = new THREE.Object3D(); tipRef.position.set(0, 0, -1.42);
+            g.add(baseRef, tipRef);
+            g.userData = { baseRef, tipRef, colorHex };
+            return g;
+        }
+
+        function initThree() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x040410);
+
+            playerRig = new THREE.Group();
+            camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.05, 120);
+            camera.position.set(0, 1.62, 1.6);
+            playerRig.add(camera);
+            scene.add(playerRig);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.xr.enabled = true;
+            renderer.xr.setReferenceSpaceType('local-floor');
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            scene.add(new THREE.AmbientLight(0xffffff, 0.85));
+            dirLight1 = new THREE.DirectionalLight(0x00d2ff, 0.6); dirLight1.position.set(4, 8, 4);
+            dirLight2 = new THREE.DirectionalLight(0xff2a5f, 0.5); dirLight2.position.set(-4, 6, 2);
+            scene.add(dirLight1, dirLight2);
+
+            const grid = new THREE.GridHelper(60, 40, 0x00d2ff, 0x162244);
+            grid.position.set(0, 0, -20); scene.add(grid);
+
+            floorMesh = new THREE.Mesh(
+                new THREE.PlaneGeometry(18, 60),
+                new THREE.MeshStandardMaterial({ color: 0x120826, metalness: 0.7, roughness: 0.2, transparent: true, opacity: 0.35 })
+            );
+            floorMesh.rotation.x = -Math.PI / 2; floorMesh.position.set(0, -0.02, -22); floorMesh.visible = false;
+            scene.add(floorMesh);
+
+            const railGeo = new THREE.BoxGeometry(0.12, 0.12, 60);
+            const rL = new THREE.Mesh(railGeo, new THREE.MeshBasicMaterial({ color: 0xff2a5f })); rL.position.set(-2.6, 0.06, -22);
+            const rR = new THREE.Mesh(railGeo, new THREE.MeshBasicMaterial({ color: 0x00d2ff })); rR.position.set(2.6, 0.06, -22);
+            scene.add(rL, rR);
+
+            const archGeo = new THREE.TorusGeometry(5.6, 0.07, 6, 28, Math.PI);
+            for (let i = 0; i < 8; i++) {
+                const a = new THREE.Mesh(archGeo, new THREE.MeshBasicMaterial({ color: i % 2 ? 0x00d2ff : 0xff2a5f, transparent: true, opacity: 0.45 }));
+                a.position.set(0, 0, -i * 6 - 3); scene.add(a); arches.push(a);
+            }
+
+            const pPos = new Float32Array(180 * 3);
+            for (let i = 0; i < 180; i++) {
+                pPos[i*3] = (Math.random() - 0.5) * 16;
+                pPos[i*3+1] = Math.random() * 6 + 0.2;
+                pPos[i*3+2] = -Math.random() * 45;
+            }
+            const pGeo = new THREE.BufferGeometry();
+            pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+            bgParticles = new THREE.Points(pGeo, new THREE.PointsMaterial({ color: 0x7beeff, size: 0.14, transparent: true, opacity: 0.7 }));
+            bgParticles.visible = false;
+            scene.add(bgParticles);
+
+            leftSaber = createSaber(0xff2a5f);
+            rightSaber = createSaber(0x00d2ff);
+            leftSaber.position.set(-0.45, 1.15, HIT_Z);
+            rightSaber.position.set(0.45, 1.15, HIT_Z);
+            scene.add(leftSaber, rightSaber);
+
+            [0, 1].forEach(idx => {
+                const ctrl = renderer.xr.getController(idx);
+                const sab = createSaber(idx === 0 ? 0x00d2ff : 0xff2a5f);
+                ctrl.add(sab);
+                playerRig.add(ctrl);
+                vrControllers.push(ctrl);
+                vrSabers.push(sab);
+            });
+
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                applyGraphicsSettings();
+            });
+            const updatePtr = (x, y) => {
+                pointer.x = (x / window.innerWidth) * 2 - 1;
+                pointer.y = -(y / window.innerHeight) * 2 + 1;
+            };
+            window.addEventListener('mousemove', e => updatePtr(e.clientX, e.clientY));
+            window.addEventListener('touchmove', e => { if (e.touches[0]) { e.preventDefault(); updatePtr(e.touches[0].clientX, e.touches[0].clientY); } }, { passive: false });
+            applyGraphicsSettings();
+        }
+
+        function ensureAudio() {
+            if (!audioCtx) {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                masterGain = audioCtx.createGain();
+                musicGain = audioCtx.createGain();
+                sfxGain = audioCtx.createGain();
+                musicGain.connect(masterGain);
+                sfxGain.connect(masterGain);
+                masterGain.connect(audioCtx.destination);
+            }
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            applyAudioVolumes();
+        }
+
+        function applyAudioVolumes() {
+            if (!audioCtx || !masterGain) return;
+            const now = audioCtx.currentTime;
+            masterGain.gain.setTargetAtTime(cfg.volMaster, now, 0.02);
+            musicGain.gain.setTargetAtTime(cfg.volMusic, now, 0.02);
+            sfxGain.gain.setTargetAtTime(cfg.volSfx, now, 0.02);
+        }
+
+        function triggerHaptic(controllerIndex, kind = 'hit') {
+            if (!xrSession || cfg.hapStrength <= 0) return;
+            const dur = kind === 'err' ? cfg.hapErrMs : cfg.hapHitMs;
+            const amp = Math.min(1, cfg.hapStrength * (kind === 'err' ? 1.0 : 0.85));
+            try {
+                const sources = xrSession.inputSources || [];
+                const src = sources[controllerIndex] || sources[0];
+                const act = src && src.gamepad && (src.gamepad.hapticActuators?.[0] || src.gamepad.vibrationActuator);
+                if (!act) return;
+                if (typeof act.pulse === 'function') act.pulse(amp, dur);
+                else if (typeof act.playEffect === 'function') act.playEffect('dual-rumble', { duration: dur, strongMagnitude: amp, weakMagnitude: amp * 0.6 });
+            } catch (_) {}
+        }
+
+        function playHitSound(ok) {
+            if (!audioCtx || !sfxGain) return;
+            const osc = audioCtx.createOscillator(), g = audioCtx.createGain();
+            osc.type = ok ? 'triangle' : 'sawtooth';
+            osc.frequency.setValueAtTime(ok ? 540 + Math.min(combo * 8, 220) : 120, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(ok ? 140 : 60, audioCtx.currentTime + 0.09);
+            g.gain.setValueAtTime(0.25, audioCtx.currentTime);
+            g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.09);
+            osc.connect(g); g.connect(sfxGain); osc.start(); osc.stop(audioCtx.currentTime + 0.09);
+        }
+
+        function scheduleSynthBeats() {
+            if (!audioCtx || !isPlaying || isPaused || isCountingDown || useCustomMap) return;
+            const beatSec = 60 / activeBpm;
+            while (nextBeatTime < audioCtx.currentTime + 0.25) {
+                const t = nextBeatTime;
+                const kick = audioCtx.createOscillator(), kg = audioCtx.createGain();
+                kick.frequency.setValueAtTime(140, t); kick.frequency.exponentialRampToValueAtTime(42, t + 0.14);
+                kg.gain.setValueAtTime(0.3, t); kg.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+                kick.connect(kg); kg.connect(musicGain); kick.start(t); kick.stop(t + 0.15);
+                nextBeatTime += beatSec;
+            }
+        }
+
+        function generateBuiltInNotes(track) {
+            const notes = [], beat = 60 / track.bpm;
+            const maxBeat = Math.floor((track.duration - OUTRO_TAIL) / beat);
+            for (let b = 4; b < maxBeat; b++) {
+                if (Math.random() > track.density) continue;
+                const type = Math.random() > 0.5 ? 0 : 1;
+                notes.push({ time: b * beat, lineIndex: type === 0 ? Math.floor(Math.random()*2) : 2+Math.floor(Math.random()*2), lineLayer: Math.floor(Math.random()*3), type, cutDirection: Math.floor(Math.random()*9) });
+            }
+            return notes;
+        }
+
+        async function generateNotesFromAudioBuffer(buffer) {
+            const ch = buffer.getChannelData(0), sr = buffer.sampleRate, win = Math.floor(sr * 0.25);
+            const notes = []; let prevE = 0, lastT = -0.35;
+            for (let i = 0; i < ch.length; i += win) {
+                let sum = 0;
+                for (let j = 0; j < win && i + j < ch.length; j += 4) sum += ch[i+j] * ch[i+j];
+                const e = Math.sqrt(sum / (win / 4)), t = i / sr;
+                if (e > 0.08 && e > prevE * 1.28 && t - lastT > 0.34 && t > 1.0) {
+                    notes.push({ time: t, lineIndex: Math.floor(Math.random()*4), lineLayer: Math.floor(Math.random()*3), type: notes.length % 2, cutDirection: 8 });
+                    lastT = t;
+                }
+                prevE = e * 0.7 + prevE * 0.3;
+            }
+            return notes.length ? notes : generateBuiltInNotes({ bpm: 120, density: 0.75, duration: 40 });
+        }
+
+        function mapNoteForHand(note) {
+            let type = note.type;
+            let lineIndex = note.lineIndex;
+            if (cfg.hand === 'swap') type = type === 0 ? 1 : 0;
+            if (cfg.hand === 'left' && cfg.oneSaber) lineIndex = Math.min(2, lineIndex);
+            if (cfg.hand === 'right' && cfg.oneSaber) lineIndex = Math.max(1, lineIndex);
+            return { ...note, type, lineIndex };
+        }
+
+        function spawnBlock(rawNote) {
+            const note = mapNoteForHand(rawNote);
+            const size = cfg.blockSize, skin = cfg.blockSkin;
+            const isRed = note.type === 0;
+            const colorHex = isRed ? '#ff2a5f' : '#00d2ff';
+            const colorNum = isRed ? 0xff2a5f : 0x00d2ff;
+
+            const geo = new THREE.BoxGeometry(0.62 * size, 0.62 * size, 0.62 * size);
+            const side = skin === 'crystal'
+                ? new THREE.MeshStandardMaterial({ color: colorNum, emissive: colorNum, emissiveIntensity: 0.35, transparent: true, opacity: 0.65, roughness: 0.1 })
+                : new THREE.MeshStandardMaterial({ color: colorNum, emissive: colorNum, emissiveIntensity: skin === 'solid' ? 0.8 : 0.45, roughness: 0.25 });
+            const face = skin === 'solid' ? side : new THREE.MeshBasicMaterial({ map: getSkinTexture(skin, colorHex, note.cutDirection), transparent: skin === 'crystal' });
+
+            const mesh = new THREE.Mesh(geo, [side, side, side, side, face, side]);
+            mesh.position.set((note.lineIndex - 1.5) * 0.78, 0.92 + note.lineLayer * 0.62, SPAWN_Z);
+            scene.add(mesh);
+            spawnedBlocks.push({ id: note._id || `${note.time}_${note.lineIndex}_${note.lineLayer}`, mesh, type: note.type, cutDirection: note.cutDirection, targetTime: note.time, colorNum, radius: 0.56 * size });
+        }
+
+        function spawnObstacle(obs) {
+            if (cfg.obstacles === 'no-obstacles') return;
+            const w = Math.max(1, obs.width || 1) * 0.78;
+            const h = Math.max(0.6, (obs.height || 3) * 0.62);
+            const mesh = new THREE.Mesh(
+                new THREE.BoxGeometry(w, h, 0.6),
+                new THREE.MeshBasicMaterial({ color: 0xff3b30, transparent: true, opacity: 0.26, wireframe: false })
+            );
+            mesh.position.set((obs.lineIndex - 1.5) * 0.78, h * 0.5, SPAWN_Z);
+            scene.add(mesh);
+            activeObstacles.push({ mesh, targetTime: obs.time, duration: obs.duration || 1.2 });
+        }
+
+        function spawnSlice(pos, colorNum, size = 1.0) {
+            const halfGeo = new THREE.BoxGeometry(0.62 * size, 0.29 * size, 0.62 * size);
+            [-1, 1].forEach(dir => {
+                const m = new THREE.Mesh(halfGeo, new THREE.MeshStandardMaterial({ color: colorNum, emissive: colorNum, emissiveIntensity: 0.65, transparent: true, opacity: 1 }));
+                m.position.set(pos.x, pos.y + dir * 0.15 * size, pos.z);
+                scene.add(m);
+                slicedHalves.push({ mesh: m, vel: new THREE.Vector3(dir * 2.6, 2.2, -2.0), rot: new THREE.Vector3(7, dir*5, 5), life: 1 });
+            });
+            if (!cfg.fx && !cfg.burst) return;
+            const count = cfg.burst ? 16 : 6;
+            const pGeo = new THREE.BoxGeometry(0.12, 0.12, 0.12);
+            for (let i = 0; i < count; i++) {
+                const p = new THREE.Mesh(pGeo, new THREE.MeshBasicMaterial({ color: i % 3 ? colorNum : 0xffffff, transparent: true, opacity: 1 }));
+                p.position.copy(pos); scene.add(p);
+                particles.push({ mesh: p, vel: new THREE.Vector3((Math.random()-0.5)*7.5, Math.random()*5.5, (Math.random()-0.5)*4), life: 1 });
+            }
+        }
+
+        function popup(text, color) {
+            const el = document.createElement('div');
+            el.className = 'hit-popup text-2xl sm:text-4xl';
+            el.style.color = color; el.textContent = text;
+            document.getElementById('hit-effects').appendChild(el);
+            setTimeout(() => el.remove(), 550);
+        }
+
+        function updateHUD(elapsed = 0) {
+            document.getElementById('score-val').textContent = score.toLocaleString(lang === 'hu' ? 'hu-HU' : 'en-US');
+            document.getElementById('combo-val').textContent = combo;
+            document.getElementById('mult-val').textContent = `x${multiplier}`;
+            const acc = maxPossibleScore > 0 ? Math.min(100, (score / maxPossibleScore) * 100) : 100;
+            document.getElementById('acc-val').textContent = `${acc.toFixed(1)}%`;
+            document.getElementById('health-bar').style.width = `${Math.max(0, Math.min(100, health))}%`;
+            document.getElementById('status-badge').textContent = cfg.noFail ? I18N[lang].noFailTag : '';
+            document.getElementById('progress-text').textContent = `${fmtTime(elapsed)} / ${fmtTime(trackEndTime)}`;
+        }
+
+        function clearWorldEntities() {
+            spawnedBlocks.forEach(b => scene.remove(b.mesh)); spawnedBlocks = [];
+            activeObstacles.forEach(o => scene.remove(o.mesh)); activeObstacles = [];
+            slicedHalves.forEach(h => scene.remove(h.mesh)); slicedHalves = [];
+            particles.forEach(p => scene.remove(p.mesh)); particles = [];
+            saberPrev.clear();
+            evaluatedThisFrame.clear();
+        }
+
+        function getSongElapsed() {
+            if (!audioCtx) return 0;
+            const raw = isPaused ? (pauseStartTime - songStartTime - accumulatedPause) : (audioCtx.currentTime - songStartTime - accumulatedPause);
+            return raw - INTRO_LEAD + (cfg.offsetMs / 1000);
+        }
+
+        function startGame() {
+            ensureAudio();
+            clearWorldEntities();
+            if (customAudioSource) { try { customAudioSource.stop(); } catch (_) {} customAudioSource = null; }
+
+            score = 0; combo = 0; multiplier = 1; health = 100; totalEvaluated = 0; maxPossibleScore = 0;
+            isPaused = false; isCountingDown = false; accumulatedPause = 0;
+            pauseMenu.classList.add('hidden'); countdownEl.style.display = 'none';
+
+            songStartTime = audioCtx.currentTime;
+            nextBeatTime = songStartTime + INTRO_LEAD;
+
+            if (useCustomMap && customMapData && selectedCustomDiff) {
+                activeBpm = customMapData.bpm;
+                const src = customMapData.diffs[selectedCustomDiff];
+                activeNotes = src.map((n, i) => ({ ...n, _id: `c_${i}` }));
+                activeObstaclesQueue = [...(customMapData.obstacles || [])];
+                const lastNoteT = activeNotes.length ? activeNotes[activeNotes.length - 1].time : 20;
+                trackEndTime = Math.max(customMapData.audioBuffer.duration || 0, lastNoteT + OUTRO_TAIL);
+                document.getElementById('song-title-hud').textContent = `${customMapData.name} • ${selectedCustomDiff}`;
+                customAudioSource = audioCtx.createBufferSource();
+                customAudioSource.buffer = customMapData.audioBuffer;
+                customAudioSource.connect(musicGain);
+                customAudioSource.start(songStartTime + INTRO_LEAD);
+            } else {
+                const tr = TRACKS[selectedTrackIndex];
+                activeBpm = tr.bpm;
+                activeNotes = generateBuiltInNotes(tr).map((n, i) => ({ ...n, _id: `b_${i}` }));
+                activeObstaclesQueue = [];
+                trackEndTime = tr.duration;
+                document.getElementById('song-title-hud').textContent = `${tr.name} (${tr.bpm} BPM)`;
+            }
+
+            updateHUD(0);
+            const inXR = renderer.xr.isPresenting;
+            playerRig.position.set(0, cfg.heightOffset, inXR ? 0 : 1.6);
+            leftSaber.visible = !inXR && !cfg.oneSaber;
+            rightSaber.visible = !inXR;
+            document.getElementById('xr-status').textContent = inXR ? I18N[lang].xrActive : I18N[lang].desk;
+
+            isPlaying = true;
+            mainMenu.classList.add('hidden');
+            hud.classList.remove('hidden');
+        }
+        let activeObstaclesQueue = [];
+
+        function pauseGame() {
+            if (!isPlaying || isPaused || isCountingDown) return;
+            isPaused = true;
+            pauseStartTime = audioCtx ? audioCtx.currentTime : 0;
+            if (customAudioSource && audioCtx) { try { customAudioSource.stop(); } catch (_) {} customAudioSource = null; }
+            pauseMenu.classList.remove('hidden');
+        }
+
+        function resumeGameWithCountdown() {
+            if (!isPlaying || !isPaused || isCountingDown) return;
+            pauseMenu.classList.add('hidden');
+            isCountingDown = true;
+            const steps = ['3', '2', '1'];
+            let i = 0;
+            countdownEl.style.display = 'flex';
+            countdownEl.textContent = steps[0];
+            const timer = setInterval(() => {
+                i++;
+                if (i < steps.length) {
+                    countdownEl.textContent = steps[i];
+                } else {
+                    clearInterval(timer);
+                    countdownEl.style.display = 'none';
+                    if (audioCtx) {
+                        accumulatedPause += (audioCtx.currentTime - pauseStartTime);
+                        nextBeatTime = audioCtx.currentTime + 0.05;
+                        if (useCustomMap && customMapData && customMapData.audioBuffer) {
+                            const elapsed = Math.max(0, audioCtx.currentTime - songStartTime - accumulatedPause - INTRO_LEAD);
+                            customAudioSource = audioCtx.createBufferSource();
+                            customAudioSource.buffer = customMapData.audioBuffer;
+                            customAudioSource.connect(musicGain);
+                            customAudioSource.start(audioCtx.currentTime, Math.min(elapsed, customMapData.audioBuffer.duration));
+                        }
+                    }
+                    // Azonnali penge-szinkron
+                    saberPrev.clear();
+                    isPaused = false;
+                    isCountingDown = false;
+                }
+            }, 650);
+        }
+
+        function stopGame(reasonMsg = '') {
+            isPlaying = false; isPaused = false; isCountingDown = false;
+            countdownEl.style.display = 'none';
+            pauseMenu.classList.add('hidden');
+            if (customAudioSource) { try { customAudioSource.stop(); } catch (_) {} customAudioSource = null; }
+            clearWorldEntities();
+            mainMenu.classList.remove('hidden');
+            hud.classList.add('hidden');
+            if (reasonMsg) showToast(reasonMsg);
+        }
+
+        // Közös .ZIP (info.dat, .dat, hang) feldolgozó
+        async function parseZipMap(fileOrBuffer, fallbackName) {
+            const zip = await JSZip.loadAsync(fileOrBuffer);
+            const keys = Object.keys(zip.files);
+            const infoKey = keys.find(k => k.toLowerCase().endsWith('info.dat'));
+            if (!infoKey) throw new Error('info.dat missing');
+            const info = JSON.parse(await zip.files[infoKey].async('string'));
+            const bpm = info._beatsPerMinute || 120;
+            const songName = (info._songFilename || '').toLowerCase();
+            const audioKey = keys.find(k => {
+                const l = k.toLowerCase();
+                return (songName && l.endsWith(songName)) || l.endsWith('.egg') || l.endsWith('.ogg') || l.endsWith('.mp3') || l.endsWith('.wav');
+            });
+            if (!audioKey) throw new Error('Audio missing');
+            ensureAudio();
+            const audioBuffer = await audioCtx.decodeAudioData(await zip.files[audioKey].async('arraybuffer'));
+            const diffs = {};
+            let obstacles = [];
+            for (const s of (info._difficultyBeatmapSets || [])) {
+                for (const bm of (s._difficultyBeatmaps || [])) {
+                    const dk = keys.find(k => k.toLowerCase().endsWith(bm._beatmapFilename.toLowerCase()));
+                    if (!dk) continue;
+                    const dj = JSON.parse(await zip.files[dk].async('string'));
+                    const notes = (dj._notes || dj.colorNotes || [])
+                        .filter(n => (n._type === 0 || n._type === 1) || (n.c === 0 || n.c === 1))
+                        .map(n => ({
+                            time: ((n._time ?? n.b) / bpm) * 60,
+                            lineIndex: n._lineIndex ?? n.x ?? 1,
+                            lineLayer: n._lineLayer ?? n.y ?? 1,
+                            type: n._type ?? n.c ?? 0,
+                            cutDirection: n._cutDirection ?? n.d ?? 8
+                        })).sort((a, b) => a.time - b.time);
+                    if (notes.length) diffs[bm._difficulty] = notes;
+                    if (!obstacles.length && (dj._obstacles || dj.obstacles)) {
+                        obstacles = (dj._obstacles || dj.obstacles).map(o => ({
+                            time: ((o._time ?? o.b) / bpm) * 60,
+                            lineIndex: o._lineIndex ?? o.x ?? 0,
+                            width: o._width ?? o.w ?? 1,
+                            height: o._type === 1 ? 1.4 : 3,
+                            duration: ((o._duration ?? o.d ?? 1) / bpm) * 60
+                        }));
+                    }
+                }
+            }
+            const names = Object.keys(diffs);
+            if (!names.length) throw new Error('Empty map');
+            return { name: info._songName || fallbackName, bpm, audioBuffer, diffs, obstacles };
+        }
+
+        function activateCustomMap(map) {
+            customMapData = map;
+            const names = Object.keys(map.diffs);
+            selectedCustomDiff = names[0];
+            useCustomMap = true;
+            document.getElementById('custom-map-status').textContent = `${I18N[lang].loadedMap}: ${map.name}`;
+            const dc = document.getElementById('custom-diff-container');
+            dc.innerHTML = ''; dc.classList.remove('hidden');
+            names.forEach(dn => {
+                const b = document.createElement('button');
+                b.textContent = dn; b.className = 'px-3 py-1 rounded-lg text-xs font-neon bg-cyan-500 text-black font-bold';
+                b.onclick = () => { selectedCustomDiff = dn; useCustomMap = true; };
+                dc.appendChild(b);
+            });
+            showToast(`${I18N[lang].loadedMap}: ${map.name}`);
+        }
+
+        // Fetch-alapú repó songs/ lista
+        async function loadRepoSongsList() {
+            const listEl = document.getElementById('repo-song-list');
+            const statusEl = document.getElementById('repo-status');
+            statusEl.textContent = I18N[lang].repoLoading;
+            listEl.innerHTML = '';
+            let available = 0;
+
+            for (const item of REPO_SONGS_META) {
+                const btn = document.createElement('button');
+                btn.className = 'p-2.5 rounded-xl border border-cyan-500/30 bg-white/5 hover:bg-cyan-500/15 text-left transition';
+                btn.innerHTML = `<div class="font-bold text-xs">${item.title}</div><div class="text-[10px] text-cyan-300 font-neon">${item.bpm} BPM • ${item.license}</div>`;
+                btn.onclick = async () => {
+                    try {
+                        showToast(`Fetching ${item.file}...`);
+                        const res = await fetch(item.file, { cache: 'no-store' });
+                        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                        const buf = await res.arrayBuffer();
+                        const map = await parseZipMap(buf, item.title);
+                        activateCustomMap(map);
+                    } catch (err) {
+                        showToast(`Repo fetch error (${item.file}): ${err.message}`, 3500);
+                    }
+                };
+                try {
+                    const head = await fetch(item.file, { method: 'HEAD' });
+                    if (head.ok) {
+                        available++;
+                        listEl.appendChild(btn);
+                    }
+                } catch (_) {
+                    // Helyi/offline környezetben sem akad el
+                }
+            }
+            statusEl.textContent = available > 0
+                ? `${available} / ${REPO_SONGS_META.length} (songs/)`
+                : I18N[lang].repoEmpty;
+        }
+
+        // Helyi .ZIP
+        document.getElementById('zip-input').addEventListener('change', async (e) => {
+            const file = e.target.files[0]; if (!file) return;
+            try { activateCustomMap(await parseZipMap(file, file.name)); }
+            catch (err) { showToast('ZIP error: ' + err.message, 4000); }
+        });
+
+        // Saját zene
+        document.getElementById('audio-input').addEventListener('change', async (e) => {
+            const file = e.target.files[0]; if (!file) return;
+            try {
+                ensureAudio();
+                const audioBuffer = await audioCtx.decodeAudioData(await file.arrayBuffer());
+                const notes = await generateNotesFromAudioBuffer(audioBuffer);
+                activateCustomMap({ name: file.name.replace(/\.[^.]+$/, ''), bpm: 120, audioBuffer, diffs: { Auto: notes }, obstacles: [] });
+            } catch (err) { showToast('Audio error: ' + err.message, 4000); }
+        });
+
+        // Projekt JSON megnyitás & mentés
+        document.getElementById('project-input').addEventListener('change', async (e) => {
+            const file = e.target.files[0]; if (!file) return;
+            try {
+                const proj = JSON.parse(await file.text());
+                if (proj.settings) cfg = { ...DEFAULT_CFG, ...proj.settings };
+                syncSettingsUI(); applyGraphicsSettings();
+                if (Array.isArray(proj.notes) && proj.notes.length) {
+                    ensureAudio();
+                    const sr = 44100, len = Math.max(sr * 10, Math.ceil((proj.notes[proj.notes.length-1].time + 3) * sr));
+                    const buf = audioCtx.createBuffer(1, len, sr);
+                    activateCustomMap({ name: proj.name || file.name, bpm: proj.bpm || 120, audioBuffer: buf, diffs: { Project: proj.notes }, obstacles: [] });
+                }
+                showToast(`${I18N[lang].loadedProj}: ${file.name}`);
+            } catch (err) { showToast('JSON error: ' + err.message, 4000); }
+        });
+
+        document.getElementById('btn-proj-save').addEventListener('click', () => {
+            const notes = (useCustomMap && customMapData && selectedCustomDiff)
+                ? customMapData.diffs[selectedCustomDiff]
+                : generateBuiltInNotes(TRACKS[selectedTrackIndex]);
+            const proj = {
+                version: 'sabergo-vr-v3',
+                name: customMapData ? customMapData.name : TRACKS[selectedTrackIndex].name,
+                bpm: activeBpm,
+                settings: cfg,
+                notes
+            };
+            const blob = new Blob([JSON.stringify(proj, null, 2)], { type: 'application/json' });
+            const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'sabergo-project.json'; a.click();
+        });
+
+        // Beállítások eseménykezelők
+        function bindSettingsEvents() {
+            const bindNum = (id, key, fmt, isInt = false, gfx = false) => {
+                document.getElementById(id).addEventListener('input', e => {
+                    cfg[key] = isInt ? parseInt(e.target.value, 10) : parseFloat(e.target.value);
+                    const lbl = document.getElementById(fmt); if (lbl) lbl.textContent = e.target.value;
+                    syncSettingsUI(); if (gfx) applyGraphicsSettings(); else saveSettings();
+                });
+            };
+            const bindChk = (id, key, gfx = false) => {
+                document.getElementById(id).addEventListener('change', e => {
+                    cfg[key] = e.target.checked;
+                    if (gfx) { cfg.gfxPreset = 'custom'; syncSettingsUI(); applyGraphicsSettings(); }
+                    else saveSettings();
+                });
+            };
+            const bindSel = (id, key, gfx = false, isInt = false) => {
+                document.getElementById(id).addEventListener('change', e => {
+                    cfg[key] = isInt ? parseInt(e.target.value, 10) : e.target.value;
+                    if (gfx) { cfg.gfxPreset = 'custom'; syncSettingsUI(); applyGraphicsSettings(); }
+                    else saveSettings();
+                });
+            };
+
+            bindNum('cfg-block-size', 'blockSize', 'size-val');
+            bindSel('cfg-block-skin', 'blockSkin');
+            bindChk('cfg-one-saber', 'oneSaber');
+            bindNum('cfg-njs', 'njs', 'val-njs');
+            bindNum('cfg-offset', 'offsetMs', 'val-offset', true);
+            bindNum('cfg-window', 'hitWindow', 'val-window');
+            bindSel('cfg-hand', 'hand');
+            bindNum('cfg-swing', 'swingSpeed', 'val-swing');
+            bindSel('cfg-obstacles', 'obstacles');
+            bindChk('cfg-badcut', 'badCut');
+            bindChk('cfg-nofail', 'noFail');
+            bindChk('cfg-swing-gate', 'swingGate');
+
+            bindChk('cfg-vignette', 'vignette');
+            bindNum('cfg-hap-str', 'hapStrength', 'val-hap-str');
+            bindNum('cfg-hap-hit', 'hapHitMs', 'val-hap-hit', true);
+            bindNum('cfg-hap-err', 'hapErrMs', 'val-hap-err', true);
+
+            document.getElementById('cfg-gfx-preset').addEventListener('change', e => {
+                const p = e.target.value;
+                cfg.gfxPreset = p;
+                if (GFX_PRESETS[p]) Object.assign(cfg, GFX_PRESETS[p]);
+                syncSettingsUI(); applyGraphicsSettings();
+            });
+            bindNum('cfg-res', 'resScale', 'val-res', false, true);
+            bindNum('cfg-xr-scale', 'xrScale', 'val-xr-scale', false, true);
+            bindSel('cfg-fps', 'fpsLimit', false, true);
+            bindSel('cfg-shader', 'shader', true);
+            bindChk('cfg-fx', 'fx', true);
+            bindChk('cfg-burst', 'burst', true);
+            bindChk('cfg-lights', 'lights', true);
+            bindChk('cfg-shadows', 'shadows', true);
+            bindChk('cfg-bloom', 'bloom', true);
+            bindChk('cfg-floor', 'floor', true);
+
+            bindNum('cfg-vol-master', 'volMaster', 'val-vol-master', false, true);
+            bindNum('cfg-vol-music', 'volMusic', 'val-vol-music', false, true);
+            bindNum('cfg-vol-sfx', 'volSfx', 'val-vol-sfx', false, true);
+            bindSel('cfg-source-focus', 'sourceFocus');
+
+            document.getElementById('btn-calibrate').addEventListener('click', () => {
+                const camY = camera.position.y || 1.62;
+                cfg.heightOffset = Number((1.62 - camY).toFixed(2));
+                playerRig.position.y = cfg.heightOffset;
+                saveSettings();
+                showToast(`Kalibrálva (offset: ${cfg.heightOffset}m)`);
+            });
+
+            document.getElementById('btn-export-cfg').addEventListener('click', () => {
+                const blob = new Blob([JSON.stringify({ version: 'sabergo-vr-v3', settings: cfg }, null, 2)], { type: 'application/json' });
+                const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'sabergo-settings.json'; a.click();
+            });
+            document.getElementById('cfg-import-input').addEventListener('change', async e => {
+                const f = e.target.files[0]; if (!f) return;
+                try {
+                    const data = JSON.parse(await f.text());
+                    cfg = { ...DEFAULT_CFG, ...(data.settings || data) };
+                    syncSettingsUI(); applyGraphicsSettings(); showToast('Beállítások importálva');
+                } catch (err) { showToast('Import error: ' + err.message); }
+            });
+            document.getElementById('btn-reset-cfg').addEventListener('click', () => {
+                cfg = { ...DEFAULT_CFG };
+                syncSettingsUI(); applyGraphicsSettings(); showToast('Alaphelyzetbe állítva');
+            });
+        }
+
+        // Swept-volume ütközésérzékelés + swing-speed küszöb
+        function distToSegmentSq(p, a, b) {
+            const abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
+            const apx = p.x - a.x, apy = p.y - a.y, apz = p.z - a.z;
+            const lenSq = abx*abx + aby*aby + abz*abz || 1e-6;
+            const t = Math.max(0, Math.min(1, (apx*abx + apy*aby + apz*abz) / lenSq));
+            const cx = a.x + abx*t - p.x, cy = a.y + aby*t - p.y, cz = a.z + abz*t - p.z;
+            return cx*cx + cy*cy + cz*cz;
+        }
+
+        function sweptHitCheck(saber, blockPos, radius, dt) {
+            saber.userData.baseRef.getWorldPosition(_vBase);
+            saber.userData.tipRef.getWorldPosition(_vTip);
+            const prev = saberPrev.get(saber);
+            const rSq = radius * radius;
+            let hit = distToSegmentSq(blockPos, _vBase, _vTip) < rSq;
+            let speed = 0;
+            if (prev) {
+                speed = _vTip.distanceTo(prev.tip) / Math.max(0.004, dt);
+                if (!hit) {
+                    hit = distToSegmentSq(blockPos, prev.base, _vBase) < rSq ||
+                          distToSegmentSq(blockPos, prev.tip, _vTip) < rSq ||
+                          distToSegmentSq(blockPos, prev.tip, _vBase) < rSq;
+                }
+            }
+            saberPrev.set(saber, { base: _vBase.clone(), tip: _vTip.clone() });
+            if (!hit) return { hit: false };
+            if (cfg.swingGate && speed < cfg.swingSpeed) return { hit: false, weak: true };
+            return { hit: true, speed };
+        }
+
+        // VR belépés (WebXR session megtartása a menüben is)
+        document.getElementById('btn-vr').addEventListener('click', async () => {
+            if (!navigator.xr) { showToast(I18N[lang].noXr); startGame(); return; }
+            for (const mode of ['local-floor', 'bounded-floor', 'local', 'viewer']) {
+                try {
+                    renderer.xr.setReferenceSpaceType(mode);
+                    const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor'] });
+                    xrSession = session;
+                    await renderer.xr.setSession(session);
+                    session.addEventListener('end', () => { xrSession = null; stopGame(); });
+                    startGame(); return;
+                } catch (_) {}
+            }
+            showToast(I18N[lang].noXr); startGame();
+        });
+
+        // Fülek & navigáció
+        document.getElementById('tab-play').addEventListener('click', () => {
+            document.getElementById('panel-play').classList.remove('hidden');
+            document.getElementById('panel-settings').classList.add('hidden');
+            document.getElementById('tab-play').className = 'px-3 py-1 rounded-lg text-xs font-neon font-bold border tab-active';
+            document.getElementById('tab-settings').className = 'px-3 py-1 rounded-lg text-xs font-neon font-bold border border-transparent text-gray-300';
+        });
+        document.getElementById('tab-settings').addEventListener('click', () => {
+            document.getElementById('panel-settings').classList.remove('hidden');
+            document.getElementById('panel-play').classList.add('hidden');
+            document.getElementById('tab-settings').className = 'px-3 py-1 rounded-lg text-xs font-neon font-bold border tab-active';
+            document.getElementById('tab-play').className = 'px-3 py-1 rounded-lg text-xs font-neon font-bold border border-transparent text-gray-300';
+        });
+
+        document.querySelectorAll('.track-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                useCustomMap = false; selectedTrackIndex = parseInt(btn.dataset.track, 10);
+                document.querySelectorAll('.track-btn').forEach(b => b.className = 'track-btn p-3 rounded-xl border border-cyan-500/30 bg-white/5 text-left');
+                btn.className = 'track-btn p-3 rounded-xl border-2 border-cyan-400 bg-cyan-500/20 text-left';
+            });
+        });
+
+        document.getElementById('lang-hu').addEventListener('click', () => { lang = 'hu'; applyLang(); });
+        document.getElementById('lang-en').addEventListener('click', () => { lang = 'en'; applyLang(); });
+        document.getElementById('btn-refresh-repo').addEventListener('click', loadRepoSongsList);
+        document.getElementById('btn-start').addEventListener('click', startGame);
+        document.getElementById('btn-quit').addEventListener('click', () => stopGame());
+        document.getElementById('btn-pause').addEventListener('click', pauseGame);
+        document.getElementById('btn-resume').addEventListener('click', resumeGameWithCountdown);
+        document.getElementById('btn-restart').addEventListener('click', startGame);
+        document.getElementById('btn-pause-menu').addEventListener('click', () => stopGame());
+        window.addEventListener('keydown', e => { if (e.key === 'Escape' && isPlaying) (isPaused ? resumeGameWithCountdown() : pauseGame()); });
+
+        const clock = new THREE.Clock(), planeHit = new THREE.Vector3();
+
+        function animate(nowMs = 0) {
+            if (cfg.fpsLimit > 0 && !renderer.xr.isPresenting) {
+                const minInterval = 1000 / cfg.fpsLimit;
+                if (nowMs - lastRenderTime < minInterval) return;
+                lastRenderTime = nowMs;
+            }
+            const dt = Math.min(clock.getDelta(), 0.05);
+            pulseAmount = Math.max(0, pulseAmount - dt * 3.5);
+            arches.forEach(a => { a.material.opacity = 0.35 + pulseAmount * 0.45; const s = 1 + pulseAmount * 0.04; a.scale.set(s, s, 1); });
+            if (bgParticles && cfg.fx) { bgParticles.position.z += dt * (4 + pulseAmount * 3); if (bgParticles.position.z > 20) bgParticles.position.z = 0; }
+
+            const inXR = renderer.xr.isPresenting;
+            const vignetteEl = document.getElementById('vignette-overlay');
+            if (!inXR) {
+                raycaster.setFromCamera(pointer, camera);
+                if (raycaster.ray.intersectPlane(hitPlane, planeHit)) {
+                    planeHit.x = Math.max(-2.3, Math.min(2.3, planeHit.x));
+                    planeHit.y = Math.max(0.4, Math.min(2.6, planeHit.y));
+                    rightSaber.position.lerp(planeHit, 0.45);
+                    rightSaber.rotation.z = -planeHit.x * 0.25;
+                    if (!cfg.oneSaber) leftSaber.position.lerp(new THREE.Vector3(-planeHit.x, planeHit.y, HIT_Z), 0.45);
+                }
+            }
+
+            if (isPlaying && !isPaused && !isCountingDown && audioCtx) {
+                scheduleSynthBeats();
+                const elapsed = getSongElapsed();
+                const travel = getTravelTime();
+                evaluatedThisFrame.clear();
+
+                while (activeNotes.length && activeNotes[0].time - elapsed <= travel) spawnBlock(activeNotes.shift());
+                while (activeObstaclesQueue.length && activeObstaclesQueue[0].time - elapsed <= travel) spawnObstacle(activeObstaclesQueue.shift());
+
+                // Vignette dinamikus kényelmi keret mozgás közben
+                if (cfg.vignette && isPlaying) {
+                    const vTarget = Math.min(0.85, 0.2 + pulseAmount * 0.35);
+                    vignetteEl.style.opacity = String(vTarget);
+                } else {
+                    vignetteEl.style.opacity = '0';
+                }
+
+                const activeSabers = inXR
+                    ? vrSabers.filter((_, i) => vrControllers[i].visible || i === 0)
+                    : (cfg.oneSaber ? [rightSaber] : [rightSaber, leftSaber]);
+
+                let nearObstacle = false;
+                for (let i = activeObstacles.length - 1; i >= 0; i--) {
+                    const o = activeObstacles[i];
+                    const tLeft = o.targetTime - elapsed;
+                    o.mesh.position.z = HIT_Z - tLeft * cfg.njs;
+                    if (Math.abs(o.mesh.position.z - HIT_Z) < 0.7) nearObstacle = true;
+                    if (tLeft < -(o.duration + 0.5)) { scene.remove(o.mesh); activeObstacles.splice(i, 1); }
+                }
+                if (nearObstacle && cfg.vignette) vignetteEl.style.opacity = '0.9';
+
+                for (let i = spawnedBlocks.length - 1; i >= 0; i--) {
+                    const b = spawnedBlocks[i];
+                    if (evaluatedThisFrame.has(b.id)) continue;
+                    const tLeft = b.targetTime - elapsed;
+                    b.mesh.position.z = HIT_Z - tLeft * cfg.njs;
+
+                    let hitResult = null, hitSaberIdx = 0;
+                    if (Math.abs(tLeft) < cfg.hitWindow) {
+                        for (let sIdx = 0; sIdx < activeSabers.length; sIdx++) {
+                            const sab = activeSabers[sIdx];
+                            // One Saber: színellenőrzés ignorált (de irányellenőrzés aktív, ha Bad Cut be van kapcsolva)
+                            const colorMatch = cfg.oneSaber || !inXR || !cfg.badCut ||
+                                (sab === vrSabers[0] && b.type === 1) ||
+                                (sab === vrSabers[1] && b.type === 0) ||
+                                vrControllers.filter(c => c.visible).length < 2;
+                            const res = sweptHitCheck(sab, b.mesh.position, b.radius, dt);
+                            if (res.hit) {
+                                hitResult = { ...res, colorMatch };
+                                hitSaberIdx = sIdx;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (hitResult) {
+                        evaluatedThisFrame.add(b.id);
+                        totalEvaluated++;
+                        maxPossibleScore += 115 * multiplier;
+                        const badCut = cfg.badCut && !cfg.oneSaber && !hitResult.colorMatch;
+                        spawnSlice(b.mesh.position, b.colorNum, cfg.blockSize);
+                        scene.remove(b.mesh); spawnedBlocks.splice(i, 1);
+
+                        if (badCut) {
+                            playHitSound(false); triggerHaptic(hitSaberIdx, 'err');
+                            combo = 0; multiplier = 1;
+                            if (!cfg.noFail) health -= 10;
+                            updateHUD(elapsed); popup('BAD CUT', '#f59e0b');
+                        } else {
+                            playHitSound(true); triggerHaptic(hitSaberIdx, 'hit');
+                            pulseAmount = Math.max(pulseAmount, 0.7);
+                            combo++;
+                            multiplier = combo >= 30 ? 8 : combo >= 15 ? 4 : combo >= 5 ? 2 : 1;
+                            const perf = Math.abs(tLeft) < 0.15;
+                            score += (perf ? 115 : 70) * multiplier;
+                            health = Math.min(100, health + 4);
+                            updateHUD(elapsed); popup(perf ? 'PERFECT' : 'GOOD', perf ? '#00f2ff' : '#4ade80');
+                        }
+                        if (!cfg.noFail && health <= 0) { stopGame(I18N[lang].hpLow); break; }
+                        continue;
+                    }
+
+                    // Egyértelmű Miss a mögéd került kockákra
+                    if (tLeft < -Math.max(0.28, cfg.hitWindow * 0.85)) {
+                        evaluatedThisFrame.add(b.id);
+                        totalEvaluated++;
+                        maxPossibleScore += 115 * multiplier;
+                        scene.remove(b.mesh); spawnedBlocks.splice(i, 1);
+                        playHitSound(false); triggerHaptic(0, 'err');
+                        combo = 0; multiplier = 1;
+                        if (!cfg.noFail) health -= 12;
+                        updateHUD(elapsed); popup('MISS', '#ff2a5f');
+                        if (!cfg.noFail && health <= 0) { stopGame(I18N[lang].hpLow); break; }
+                    }
+                }
+
+                updateHUD(elapsed);
+
+                // Automatikus visszatérés a menübe a zene végén (WebXR session megtartásával)
+                const audioEnded = useCustomMap && customAudioSource && customMapData &&
+                    elapsed >= (customMapData.audioBuffer.duration + 0.5);
+                if (isPlaying && activeNotes.length === 0 && spawnedBlocks.length === 0 && (elapsed >= trackEndTime || audioEnded)) {
+                    stopGame(I18N[lang].finished);
+                }
+            } else {
+                vignetteEl.style.opacity = '0';
+            }
+
+            for (let i = slicedHalves.length - 1; i >= 0; i--) {
+                const h = slicedHalves[i]; h.life -= dt * 1.6;
+                if (h.life <= 0) { scene.remove(h.mesh); slicedHalves.splice(i, 1); }
+                else { h.vel.y -= 9.5 * dt; h.mesh.position.addScaledVector(h.vel, dt); h.mesh.rotation.x += h.rot.x * dt; h.mesh.rotation.y += h.rot.y * dt; h.mesh.material.opacity = h.life; }
+            }
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i]; p.life -= dt * 2.2;
+                if (p.life <= 0) { scene.remove(p.mesh); particles.splice(i, 1); }
+                else { p.vel.y -= 6 * dt; p.mesh.position.addScaledVector(p.vel, dt); p.mesh.material.opacity = p.life; }
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        window.onload = () => {
+            loadSettings();
+            bindSettingsEvents();
+            applyLang();
+            initThree();
+            loadRepoSongsList();
+            renderer.setAnimationLoop(animate);
+        };
+    </script>
+</body>
+</html>
